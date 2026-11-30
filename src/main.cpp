@@ -1,6 +1,8 @@
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -72,6 +74,79 @@ namespace
             }
         }
         return false;
+    }
+
+    bool isWithin(const std::filesystem::path &parent, const std::filesystem::path &path)
+    {
+        auto parentPart = parent.begin();
+        auto pathPart = path.begin();
+        for (; parentPart != parent.end(); ++parentPart, ++pathPart)
+        {
+            if (pathPart == path.end() || *parentPart != *pathPart)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool collectRegularFiles(
+        const std::filesystem::path &directory,
+        std::vector<std::filesystem::path> &files)
+    {
+        std::error_code error;
+        std::filesystem::recursive_directory_iterator entry(
+            directory, std::filesystem::directory_options::none, error);
+        const std::filesystem::recursive_directory_iterator end;
+        if (error)
+        {
+            std::cerr << "Cannot read directory " << directory << ": "
+                      << error.message() << '\n';
+            return false;
+        }
+
+        while (entry != end)
+        {
+            const auto status = entry->symlink_status(error);
+            if (error)
+            {
+                std::cerr << "Cannot inspect " << entry->path() << ": "
+                          << error.message() << '\n';
+                return false;
+            }
+
+            if (status.type() == std::filesystem::file_type::regular)
+            {
+                files.push_back(entry->path());
+            }
+            else if (status.type() == std::filesystem::file_type::symlink)
+            {
+                std::cerr << "Skipping symbolic link: " << entry->path() << '\n';
+            }
+
+            entry.increment(error);
+            if (error)
+            {
+                std::cerr << "Cannot continue reading " << directory << ": "
+                          << error.message() << '\n';
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string currentDate()
+    {
+        const std::time_t now = std::time(nullptr);
+        std::tm localTime{};
+        if (localtime_r(&now, &localTime) == nullptr)
+        {
+            return {};
+        }
+
+        std::ostringstream date;
+        date << std::put_time(&localTime, "%Y-%m-%d");
+        return date.str();
     }
 
     bool isMassStorageDevice(
@@ -196,6 +271,176 @@ namespace
         }
     }
 
+    bool promptAndCopySelectedDirectory(const UsbDevice &device)
+    {
+        std::cout << "\nNew USB storage device: " << device.product
+                  << " [" << device.vendorId << ":" << device.productId << "]\n"
+                  << "Available mount points:\n";
+        for (const auto &mountPoint : device.mountPoints)
+        {
+            std::cout << "  " << mountPoint << '\n';
+        }
+
+        while (true)
+        {
+            std::cout << "Enter an absolute subdirectory path to back up "
+                         "(blank to skip; '*' and mount-point roots are not allowed): "
+                      << std::flush;
+            std::string input;
+            if (!std::getline(std::cin, input))
+            {
+                return false;
+            }
+            if (input.empty())
+            {
+                return true;
+            }
+            if (input == "*" || !std::filesystem::path(input).is_absolute())
+            {
+                std::cout << "Please enter an absolute path beneath a listed mount point.\n";
+                continue;
+            }
+
+            std::error_code error;
+            const auto source = std::filesystem::canonical(input, error);
+            if (error || !std::filesystem::is_directory(source, error) || error)
+            {
+                std::cout << "The selected path is not an accessible directory.\n";
+                continue;
+            }
+
+            std::filesystem::path selectedMountPoint;
+            for (const auto &mountPoint : device.mountPoints)
+            {
+                const auto canonicalMountPoint =
+                    std::filesystem::canonical(mountPoint, error);
+                if (!error && isWithin(canonicalMountPoint, source) &&
+                    canonicalMountPoint.native().size() > selectedMountPoint.native().size())
+                {
+                    selectedMountPoint = canonicalMountPoint;
+                }
+            }
+            if (selectedMountPoint.empty() || source == selectedMountPoint)
+            {
+                std::cout << "Choose a subdirectory beneath one of the listed mount points.\n";
+                continue;
+            }
+
+            std::error_code executableError;
+            const auto executable =
+                std::filesystem::canonical("/proc/self/exe", executableError);
+            if (executableError)
+            {
+                std::cerr << "Cannot locate the program directory: "
+                          << executableError.message() << '\n';
+                return true;
+            }
+
+            const auto date = currentDate();
+            if (date.empty())
+            {
+                std::cerr << "Cannot determine the current date.\n";
+                return true;
+            }
+
+            auto mountLabel = selectedMountPoint.filename();
+            if (mountLabel.empty())
+            {
+                mountLabel = "root";
+            }
+            const auto destination =
+                (executable.parent_path() / "stealed_files" / date / device.name /
+                 mountLabel / source.lexically_relative(selectedMountPoint))
+                    .lexically_normal();
+            if (isWithin(source, destination))
+            {
+                std::cout << "The backup destination is inside the selected directory; "
+                             "choose another directory.\n";
+                continue;
+            }
+
+            std::vector<std::filesystem::path> files;
+            if (!collectRegularFiles(source, files))
+            {
+                return true;
+            }
+            if (files.empty())
+            {
+                std::cout << "No regular files found in the selected directory.\n";
+                return true;
+            }
+
+            std::cout << "Back up " << files.size() << " regular files from ["
+                      << source.string() << "] to [" << destination.string()
+                      << "]? (Y/N): " << std::flush;
+            std::string confirmation;
+            while (true)
+            {
+                if (!std::getline(std::cin, confirmation))
+                {
+                    return false;
+                }
+                if (confirmation == "Y" || confirmation == "y")
+                {
+                    break;
+                }
+                if (confirmation == "N" || confirmation == "n")
+                {
+                    std::cout << "Backup cancelled.\n";
+                    return true;
+                }
+                std::cout << "Enter Y or N: " << std::flush;
+            }
+
+            std::filesystem::create_directories(destination, error);
+            if (error)
+            {
+                std::cerr << "Cannot create " << destination << ": "
+                          << error.message() << '\n';
+                return true;
+            }
+
+            for (std::size_t index = 0; index < files.size(); ++index)
+            {
+                const auto target =
+                    destination / files[index].lexically_relative(source);
+                const auto progress =
+                    100.0 * static_cast<double>(index + 1) / files.size();
+                std::filesystem::create_directories(target.parent_path(), error);
+                if (error)
+                {
+                    std::cout << "[" << files[index].string() << "] -> ["
+                              << target.string() << "] (failed: "
+                              << error.message() << "; " << std::fixed
+                              << std::setprecision(1) << progress << "%)\n";
+                    error.clear();
+                    continue;
+                }
+
+                const bool copied = std::filesystem::copy_file(
+                    files[index], target, std::filesystem::copy_options::skip_existing, error);
+                std::cout << "[" << files[index].string() << "] -> ["
+                          << target.string() << "] ";
+                if (error)
+                {
+                    std::cout << "(failed: " << error.message() << "; ";
+                    error.clear();
+                }
+                else if (!copied)
+                {
+                    std::cout << "(already exists; ";
+                }
+                else
+                {
+                    std::cout << "(";
+                }
+                std::cout << std::fixed << std::setprecision(1) << progress
+                          << "%)\n";
+            }
+            return true;
+        }
+    }
+
 }
 
 int main()
@@ -216,23 +461,10 @@ int main()
             const bool isNew = hasPreviousScan &&
                                !device.mountPoints.empty() &&
                                !wasMounted(device, previousDevices);
-            if (!isNew)
+            if (isNew && !promptAndCopySelectedDirectory(device))
             {
-                continue;
+                return 0;
             }
-
-            std::cout << "(new) " << device.name << " [" << device.vendorId << ":"
-                      << device.productId << "]";
-            if (!device.product.empty())
-            {
-                std::cout << " " << device.product;
-            }
-            std::cout << " mounted at:";
-            for (const auto &mountPoint : device.mountPoints)
-            {
-                std::cout << " " << mountPoint;
-            }
-            std::cout << '\n' << std::flush;
         }
 
         previousDevices = devices;
