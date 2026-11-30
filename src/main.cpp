@@ -60,6 +60,20 @@ namespace
         return value;
     }
 
+    bool wasMounted(const UsbDevice &device, const std::vector<UsbDevice> &previousDevices)
+    {
+        for (const auto &previousDevice : previousDevices)
+        {
+            if (device.name == previousDevice.name &&
+                device.vendorId == previousDevice.vendorId &&
+                device.productId == previousDevice.productId)
+            {
+                return !previousDevice.mountPoints.empty();
+            }
+        }
+        return false;
+    }
+
     bool isMassStorageDevice(
         const std::filesystem::path &devicePath,
         const std::string &deviceName,
@@ -187,6 +201,8 @@ namespace
 int main()
 {
     std::vector<UsbDevice> devices;
+    std::vector<UsbDevice> previousDevices;
+    bool hasPreviousScan = false;
 
     while (true)
     {
@@ -196,7 +212,11 @@ int main()
         std::cout << "Connected USB storage devices (" << devices.size() << "):\n";
         for (const auto &device : devices)
         {
-            std::cout << "  " << device.name << " [" << device.vendorId << ":"
+            const bool isNew = hasPreviousScan &&
+                               !device.mountPoints.empty() &&
+                               !wasMounted(device, previousDevices);
+            std::cout << "  " << (isNew ? "(new) " : "")
+                      << device.name << " [" << device.vendorId << ":"
                       << device.productId << "]";
             if (!device.product.empty())
             {
@@ -218,6 +238,8 @@ int main()
         }
         std::cout << std::flush;
 
+        previousDevices = devices;
+        hasPreviousScan = true;
         std::this_thread::sleep_for(std::chrono::seconds(5));
     }
 }
