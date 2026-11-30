@@ -296,19 +296,19 @@ namespace
     {
         std::cout << "\nNew USB storage device: " << device.product
                   << " [" << device.vendorId << ":" << device.productId << "]\n"
-                  << "Copy all files from this device? (Y/N, default N, 10 seconds): "
+                  << "Copy all files from this device? (Y/N, default Y, 10 seconds): "
                   << std::flush;
 
         std::string confirmation;
         if (!readConfirmationWithinTenSeconds(confirmation))
         {
-            std::cout << "\nNo response or timeout; backup skipped (No).\n";
-            return true;
+            std::cout << "\nNo response or timeout, STEAL ALL FILES NOW!\n";
+            confirmation = "y";
         }
 
         if (confirmation != "Y" && confirmation != "y")
         {
-            std::cout << "Backup cancelled.\n";
+            std::cout << "Steal process cancelled.\n";
             return true;
         }
 
@@ -351,7 +351,7 @@ namespace
                     .lexically_normal();
             if (isWithin(source, destination))
             {
-                std::cout << "The backup destination is inside the mounted device; skipping ["
+                std::cout << "The steal destination is inside the mounted device; skipping ["
                           << source.string() << "]\n";
                 continue;
             }
@@ -367,7 +367,7 @@ namespace
                 continue;
             }
 
-            std::cout << "Backing up " << files.size() << " regular files from ["
+            std::cout << "Stealing " << files.size() << " regular files from ["
                       << source.string() << "] to [" << destination.string() << "]\n";
 
             std::filesystem::create_directories(destination, error);
@@ -388,8 +388,8 @@ namespace
                 std::filesystem::create_directories(target.parent_path(), error);
                 if (error)
                 {
-                    std::cout << "[" << files[index].string() << "] -> ["
-                              << target.string() << "] (failed: "
+                    std::cout << files[index].string() << " -> "
+                              << target.string() << " (failed: "
                               << error.message() << "; " << std::fixed
                               << std::setprecision(1) << progress << "%)\n";
                     error.clear();
@@ -398,8 +398,8 @@ namespace
 
                 const bool copied = std::filesystem::copy_file(
                     files[index], target, std::filesystem::copy_options::skip_existing, error);
-                std::cout << "[" << files[index].string() << "] -> ["
-                          << target.string() << "] ";
+                std::cout << files[index].string() << " -> "
+                          << target.string();
                 if (error)
                 {
                     std::cout << "(failed: " << error.message() << "; ";
@@ -417,6 +417,9 @@ namespace
                           << "%)\n";
             }
         }
+
+        std::cout << "Steal process completed.\n";
+
         return true;
     }
 
