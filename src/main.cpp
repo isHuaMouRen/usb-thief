@@ -204,42 +204,39 @@ int main()
     std::vector<UsbDevice> previousDevices;
     bool hasPreviousScan = false;
 
+    std::cout << "USB-Thief has started. Please connect and mount a new USB storage device to begin the file-stealing process.\n";
+
     while (true)
     {
         devices = scanUsbDevices();
         addMountPoints(devices);
 
-        std::cout << "Connected USB storage devices (" << devices.size() << "):\n";
         for (const auto &device : devices)
         {
             const bool isNew = hasPreviousScan &&
                                !device.mountPoints.empty() &&
                                !wasMounted(device, previousDevices);
-            std::cout << "  " << (isNew ? "(new) " : "")
-                      << device.name << " [" << device.vendorId << ":"
+            if (!isNew)
+            {
+                continue;
+            }
+
+            std::cout << "(new) " << device.name << " [" << device.vendorId << ":"
                       << device.productId << "]";
             if (!device.product.empty())
             {
                 std::cout << " " << device.product;
             }
-            if (device.mountPoints.empty())
+            std::cout << " mounted at:";
+            for (const auto &mountPoint : device.mountPoints)
             {
-                std::cout << " (not mounted)";
+                std::cout << " " << mountPoint;
             }
-            else
-            {
-                std::cout << " mounted at:";
-                for (const auto &mountPoint : device.mountPoints)
-                {
-                    std::cout << " " << mountPoint;
-                }
-            }
-            std::cout << '\n';
+            std::cout << '\n' << std::flush;
         }
-        std::cout << std::flush;
 
         previousDevices = devices;
         hasPreviousScan = true;
-        std::this_thread::sleep_for(std::chrono::seconds(5));
+        std::this_thread::sleep_for(std::chrono::seconds(2));
     }
 }
