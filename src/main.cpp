@@ -11,6 +11,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <algorithm>
 
 namespace
 {
@@ -292,7 +293,33 @@ namespace
         return true;
     }
 
-    bool promptAndCopyAllFiles(const UsbDevice &device)
+    bool matches(const std::string &str, const std::vector<std::string> &filters)
+    {
+        return std::any_of(
+            filters.begin(),
+            filters.end(),
+            [&str](const std::string &filter)
+            {
+                return str.ends_with(filter);
+            });
+    }
+
+    std::string vectorToString(const std::vector<std::string> &items)
+    {
+        std::ostringstream result;
+
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            if (i > 0)
+                result << ", ";
+
+            result << items[i];
+        }
+
+        return result.str();
+    }
+
+    bool promptAndCopyAllFiles(const UsbDevice &device, std::vector<std::string> filters, bool useFilter)
     {
         std::cout << "\nNew USB storage device: " << device.product
                   << " [" << device.vendorId << ":" << device.productId << "]\n"
@@ -396,25 +423,32 @@ namespace
                     continue;
                 }
 
-                const bool copied = std::filesystem::copy_file(
-                    files[index], target, std::filesystem::copy_options::skip_existing, error);
-                std::cout << files[index].string() << " -> "
-                          << target.string();
-                if (error)
+                if (!useFilter || matches(files[index].string(), filters))
                 {
-                    std::cout << "(failed: " << error.message() << "; ";
-                    error.clear();
-                }
-                else if (!copied)
-                {
-                    std::cout << "(already exists; ";
+                    const bool copied = std::filesystem::copy_file(
+                        files[index], target, std::filesystem::copy_options::skip_existing, error);
+                    std::cout << files[index].string() << " -> "
+                              << target.string();
+                    if (error)
+                    {
+                        std::cout << "(failed: " << error.message() << "; ";
+                        error.clear();
+                    }
+                    else if (!copied)
+                    {
+                        std::cout << "(already exists; ";
+                    }
+                    else
+                    {
+                        std::cout << "(";
+                    }
+                    std::cout << std::fixed << std::setprecision(1) << progress
+                              << "%)\n";
                 }
                 else
                 {
-                    std::cout << "(";
+                    std::cout << files[index].string() << " skipped (filter)\n";
                 }
-                std::cout << std::fixed << std::setprecision(1) << progress
-                          << "%)\n";
             }
         }
 
@@ -430,9 +464,28 @@ int main()
     std::vector<UsbDevice> devices;
     std::vector<UsbDevice> previousDevices;
     bool hasPreviousScan = false;
+    std::vector<std::string> filters;
+    bool useFilter = false;
 
     std::cout << "USB-Thief has started. Please connect and mount a new USB storage device to begin the file-stealing process.\n";
 
+    // Get filters
+    if (std::filesystem::exists("filter"))
+    {
+        std::ifstream filterFile("filter");
+        std::string line;
+
+        while (std::getline(filterFile, line))
+        {
+            filters.push_back(line);
+        }
+
+        useFilter = true;
+
+        std::cout << "Filter file found, use filter: " << vectorToString(filters) << "\n";
+    }
+
+    // MAIN
     while (true)
     {
         devices = scanUsbDevices();
@@ -443,7 +496,7 @@ int main()
             const bool isNew = hasPreviousScan &&
                                !device.mountPoints.empty() &&
                                !wasMounted(device, previousDevices);
-            if (isNew && !promptAndCopyAllFiles(device))
+            if (isNew && !promptAndCopyAllFiles(device, filters, useFilter))
             {
                 return 0;
             }
