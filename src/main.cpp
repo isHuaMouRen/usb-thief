@@ -4,10 +4,12 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <poll.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace
@@ -271,133 +273,109 @@ namespace
         }
     }
 
-    bool promptAndCopySelectedDirectory(const UsbDevice &device)
+    bool readConfirmationWithinTenSeconds(std::string &confirmation)
+    {
+        pollfd input{};
+        input.fd = STDIN_FILENO;
+        input.events = POLLIN;
+
+        if (poll(&input, 1, 10000) <= 0)
+        {
+            confirmation.clear();
+            return false;
+        }
+
+        if (!std::getline(std::cin, confirmation))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    bool promptAndCopyAllFiles(const UsbDevice &device)
     {
         std::cout << "\nNew USB storage device: " << device.product
                   << " [" << device.vendorId << ":" << device.productId << "]\n"
-                  << "Available mount points:\n";
-        for (const auto &mountPoint : device.mountPoints)
+                  << "Copy all files from this device? (Y/N, default N, 10 seconds): "
+                  << std::flush;
+
+        std::string confirmation;
+        if (!readConfirmationWithinTenSeconds(confirmation))
         {
-            std::cout << "  " << mountPoint << '\n';
+            std::cout << "\nNo response or timeout; backup skipped (No).\n";
+            return true;
         }
 
-        while (true)
+        if (confirmation != "Y" && confirmation != "y")
         {
-            std::cout << "Enter an absolute subdirectory path to back up "
-                         "(blank to skip; '*' and mount-point roots are not allowed): "
-                      << std::flush;
-            std::string input;
-            if (!std::getline(std::cin, input))
-            {
-                return false;
-            }
-            if (input.empty())
-            {
-                return true;
-            }
-            if (input == "*" || !std::filesystem::path(input).is_absolute())
-            {
-                std::cout << "Please enter an absolute path beneath a listed mount point.\n";
-                continue;
-            }
+            std::cout << "Backup cancelled.\n";
+            return true;
+        }
 
+        std::error_code executableError;
+        const auto executable =
+            std::filesystem::canonical("/proc/self/exe", executableError);
+        if (executableError)
+        {
+            std::cerr << "Cannot locate the program directory: "
+                      << executableError.message() << '\n';
+            return true;
+        }
+
+        const auto date = currentDate();
+        if (date.empty())
+        {
+            std::cerr << "Cannot determine the current date.\n";
+            return true;
+        }
+
+        for (const auto &mountPoint : device.mountPoints)
+        {
             std::error_code error;
-            const auto source = std::filesystem::canonical(input, error);
+            const auto source = std::filesystem::canonical(mountPoint, error);
             if (error || !std::filesystem::is_directory(source, error) || error)
             {
-                std::cout << "The selected path is not an accessible directory.\n";
+                std::cout << "Cannot access mount point [" << mountPoint << "]\n";
                 continue;
             }
 
-            std::filesystem::path selectedMountPoint;
-            for (const auto &mountPoint : device.mountPoints)
-            {
-                const auto canonicalMountPoint =
-                    std::filesystem::canonical(mountPoint, error);
-                if (!error && isWithin(canonicalMountPoint, source) &&
-                    canonicalMountPoint.native().size() > selectedMountPoint.native().size())
-                {
-                    selectedMountPoint = canonicalMountPoint;
-                }
-            }
-            if (selectedMountPoint.empty() || source == selectedMountPoint)
-            {
-                std::cout << "Choose a subdirectory beneath one of the listed mount points.\n";
-                continue;
-            }
-
-            std::error_code executableError;
-            const auto executable =
-                std::filesystem::canonical("/proc/self/exe", executableError);
-            if (executableError)
-            {
-                std::cerr << "Cannot locate the program directory: "
-                          << executableError.message() << '\n';
-                return true;
-            }
-
-            const auto date = currentDate();
-            if (date.empty())
-            {
-                std::cerr << "Cannot determine the current date.\n";
-                return true;
-            }
-
-            auto mountLabel = selectedMountPoint.filename();
+            auto mountLabel = source.filename();
             if (mountLabel.empty())
             {
                 mountLabel = "root";
             }
+
             const auto destination =
                 (executable.parent_path() / "stealed_files" / date / device.name /
-                 mountLabel / source.lexically_relative(selectedMountPoint))
+                 mountLabel)
                     .lexically_normal();
             if (isWithin(source, destination))
             {
-                std::cout << "The backup destination is inside the selected directory; "
-                             "choose another directory.\n";
+                std::cout << "The backup destination is inside the mounted device; skipping ["
+                          << source.string() << "]\n";
                 continue;
             }
 
             std::vector<std::filesystem::path> files;
             if (!collectRegularFiles(source, files))
             {
-                return true;
+                continue;
             }
             if (files.empty())
             {
-                std::cout << "No regular files found in the selected directory.\n";
-                return true;
+                std::cout << "No regular files found in [" << source.string() << "]\n";
+                continue;
             }
 
-            std::cout << "Back up " << files.size() << " regular files from ["
-                      << source.string() << "] to [" << destination.string()
-                      << "]? (Y/N): " << std::flush;
-            std::string confirmation;
-            while (true)
-            {
-                if (!std::getline(std::cin, confirmation))
-                {
-                    return false;
-                }
-                if (confirmation == "Y" || confirmation == "y")
-                {
-                    break;
-                }
-                if (confirmation == "N" || confirmation == "n")
-                {
-                    std::cout << "Backup cancelled.\n";
-                    return true;
-                }
-                std::cout << "Enter Y or N: " << std::flush;
-            }
+            std::cout << "Backing up " << files.size() << " regular files from ["
+                      << source.string() << "] to [" << destination.string() << "]\n";
 
             std::filesystem::create_directories(destination, error);
             if (error)
             {
                 std::cerr << "Cannot create " << destination << ": "
                           << error.message() << '\n';
-                return true;
+                continue;
             }
 
             for (std::size_t index = 0; index < files.size(); ++index)
@@ -406,6 +384,7 @@ namespace
                     destination / files[index].lexically_relative(source);
                 const auto progress =
                     100.0 * static_cast<double>(index + 1) / files.size();
+
                 std::filesystem::create_directories(target.parent_path(), error);
                 if (error)
                 {
@@ -437,8 +416,8 @@ namespace
                 std::cout << std::fixed << std::setprecision(1) << progress
                           << "%)\n";
             }
-            return true;
         }
+        return true;
     }
 
 }
@@ -461,7 +440,7 @@ int main()
             const bool isNew = hasPreviousScan &&
                                !device.mountPoints.empty() &&
                                !wasMounted(device, previousDevices);
-            if (isNew && !promptAndCopySelectedDirectory(device))
+            if (isNew && !promptAndCopyAllFiles(device))
             {
                 return 0;
             }
