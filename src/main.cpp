@@ -2,6 +2,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -14,7 +16,41 @@ namespace
         std::string vendorId;
         std::string productId;
         std::string product;
+        std::vector<std::string> mountPoints;
     };
+
+    std::string decodeMountField(const std::string &field)
+    {
+        std::string decoded;
+        for (std::size_t i = 0; i < field.size(); ++i)
+        {
+            if (field.compare(i, 4, "\\040") == 0)
+            {
+                decoded += ' ';
+                i += 3;
+            }
+            else if (field.compare(i, 4, "\\011") == 0)
+            {
+                decoded += '\t';
+                i += 3;
+            }
+            else if (field.compare(i, 4, "\\012") == 0)
+            {
+                decoded += '\n';
+                i += 3;
+            }
+            else if (field.compare(i, 4, "\\134") == 0)
+            {
+                decoded += '\\';
+                i += 3;
+            }
+            else
+            {
+                decoded += field[i];
+            }
+        }
+        return decoded;
+    }
 
     std::string readValue(const std::filesystem::path &path)
     {
@@ -97,6 +133,55 @@ namespace
         return devices;
     }
 
+    void addMountPoints(std::vector<UsbDevice> &devices)
+    {
+        std::ifstream mountsFile("/proc/self/mounts");
+        if (!mountsFile)
+        {
+            throw std::runtime_error("Unable to read /proc/self/mounts");
+        }
+
+        std::string line;
+        while (std::getline(mountsFile, line))
+        {
+            std::istringstream mount(line);
+            std::string source;
+            std::string mountPoint;
+            if (!(mount >> source >> mountPoint))
+            {
+                continue;
+            }
+
+            std::error_code error;
+            const auto deviceNode = std::filesystem::canonical(source, error);
+            if (error)
+            {
+                continue;
+            }
+
+            const auto sysfsDevicePath = std::filesystem::canonical(
+                std::filesystem::path("/sys/class/block") /
+                    deviceNode.filename(),
+                error);
+            if (error)
+            {
+                continue;
+            }
+
+            for (auto &device : devices)
+            {
+                for (const auto &component : sysfsDevicePath)
+                {
+                    if (component.string() == device.name)
+                    {
+                        device.mountPoints.push_back(decodeMountField(mountPoint));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 int main()
@@ -106,6 +191,7 @@ int main()
     while (true)
     {
         devices = scanUsbDevices();
+        addMountPoints(devices);
 
         std::cout << "Connected USB storage devices (" << devices.size() << "):\n";
         for (const auto &device : devices)
@@ -115,6 +201,18 @@ int main()
             if (!device.product.empty())
             {
                 std::cout << " " << device.product;
+            }
+            if (device.mountPoints.empty())
+            {
+                std::cout << " (not mounted)";
+            }
+            else
+            {
+                std::cout << " mounted at:";
+                for (const auto &mountPoint : device.mountPoints)
+                {
+                    std::cout << " " << mountPoint;
+                }
             }
             std::cout << '\n';
         }
