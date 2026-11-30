@@ -346,7 +346,7 @@ namespace
             }
 
             const auto destination =
-                (executable.parent_path() / "stealed_files" / date / device.name /
+                (executable.parent_path() / "stolen_files" / date / device.name /
                  mountLabel)
                     .lexically_normal();
             if (isWithin(source, destination))
